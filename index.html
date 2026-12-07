@@ -227,16 +227,53 @@ function addShop(name){
 }
 
 /* ---------- escáner ---------- */
-function startScan(){
-  openSheet(`<h2>Escanear código</h2><div id="reader"></div><div class="two s"><input id="bc" inputmode="numeric" placeholder="O escribe el código"><button class="pri" data-a="lookup">Buscar</button></div>`);
+let stream=null,scanning=false;
+const FMT=['ean_13','ean_8','upc_a','upc_e','code_128'];
+async function startScan(){
+  openSheet(`<h2>Escanear código</h2><div id="reader"></div><p class="mute" style="margin-bottom:12px">Acerca el teléfono a unos 10 a 15 cm, con buena luz y sin reflejos. Si no enfoca, aléjalo un poco y vuelve a acercar.</p><div class="two s"><input id="bc" inputmode="numeric" placeholder="O escribe el código"><button class="pri" data-a="lookup">Buscar</button></div>`);
+  try{
+    if('BarcodeDetector' in window){
+      const sup=await BarcodeDetector.getSupportedFormats();
+      if(sup.includes('ean_13')){await nativeScan();return}
+    }
+  }catch(e){await stopScan()}
+  libScan();
+}
+async function nativeScan(){
+  const det=new BarcodeDetector({formats:FMT});
+  stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1080}}});
+  const v=document.createElement('video');
+  v.setAttribute('playsinline','');v.muted=true;v.srcObject=stream;v.style.cssText='width:100%;display:block;border-radius:14px';
+  $('#reader').innerHTML='';$('#reader').appendChild(v);await v.play();
+  try{await stream.getVideoTracks()[0].applyConstraints({advanced:[{focusMode:'continuous'}]})}catch(e){}
+  scanning=true;let fails=0;
+  (async function loop(){
+    while(scanning){
+      try{
+        const r=await det.detect(v);fails=0;
+        if(r.length){scanning=false;await stopScan();gotCode(r[0].rawValue);return}
+      }catch(e){if(++fails>8){await stopScan();libScan();return}}
+      await new Promise(r=>setTimeout(r,120));
+    }
+  })();
+}
+function libScan(){
   try{
     const F=Html5QrcodeSupportedFormats;
-    qr=new Html5Qrcode('reader',{formatsToSupport:[F.EAN_13,F.EAN_8,F.UPC_A,F.UPC_E,F.CODE_128],experimentalFeatures:{useBarCodeDetectorIfSupported:true},verbose:false});
-    qr.start({facingMode:'environment'},{fps:10,qrbox:{width:260,height:150}},code=>{stopScan();gotCode(code)},()=>{})
+    qr=new Html5Qrcode('reader',{formatsToSupport:[F.EAN_13,F.EAN_8,F.UPC_A,F.UPC_E,F.CODE_128],verbose:false});
+    qr.start({facingMode:'environment'},{
+      fps:15,
+      qrbox:(w,h)=>({width:Math.floor(w*.92),height:Math.floor(Math.min(w,h)*.5)}),
+      videoConstraints:{facingMode:'environment',width:{ideal:1920},height:{ideal:1080}}
+    },code=>{stopScan();gotCode(code)},()=>{})
       .catch(()=>{$('#reader').innerHTML='<p class="empty">No se pudo abrir la cámara. Revisa el permiso o escribe el código abajo.</p>'});
   }catch(e){$('#reader').innerHTML='<p class="empty">El escáner no se cargó. Escribe el código abajo.</p>'}
 }
-async function stopScan(){if(qr){const q=qr;qr=null;try{await q.stop();q.clear()}catch(e){}}}
+async function stopScan(){
+  scanning=false;
+  if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}
+  if(qr){const q=qr;qr=null;try{await q.stop();q.clear()}catch(e){}}
+}
 async function gotCode(code){
   if(navigator.vibrate)navigator.vibrate(60);
   toast('Buscando producto…');
