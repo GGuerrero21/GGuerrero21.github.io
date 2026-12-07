@@ -120,6 +120,8 @@ const today=()=>iso(new Date());
 const addDays=n=>{const d=new Date();d.setDate(d.getDate()+n);return iso(d)};
 const diff=(a,b)=>Math.round((new Date(b+'T00:00')-new Date(a+'T00:00'))/864e5);
 const left=e=>e?diff(today(),e):9999;
+const enc=o=>btoa(unescape(encodeURIComponent(JSON.stringify(o))));
+const dec=s=>JSON.parse(decodeURIComponent(escape(atob(s.trim()))));
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
 const status=l=>l<0?'bad':l<=S.cfg.warn?'soon':'ok';
 const lbl=l=>l>9000?'Sin fecha':l<0?`Vencido hace ${-l} d`:l===0?'Vence hoy':l===1?'Mañana':`${l} días`;
@@ -192,7 +194,7 @@ function viewShop(){
 }
 function viewCfg(){
   const c=S.cfg;
-  $('#main').innerHTML=`<label>URL del script de Google<input id="c-url" value="${esc(c.url)}" placeholder="https://script.google.com/macros/s/.../exec" autocapitalize="off"></label><label>Token<input id="c-tok" value="${esc(c.token)}" autocapitalize="off"></label><label>Avisar cuando falten (días)<input id="c-warn" type="number" min="0" max="14" value="${c.warn}"></label><label class="chk"><input id="c-auto" type="checkbox" ${c.auto?'checked':''}>Añadir a compras lo que termino</label><p class="mute" id="syncmsg" style="margin:16px 0">${esc(sync.m)}</p><button class="pri" data-a="cfgsave">Guardar y sincronizar</button><button class="alt" data-a="notif">Activar avisos en este dispositivo</button><p class="mute" style="margin-top:22px">Has usado ${S.stats.used} producto${S.stats.used===1?'':'s'} y tirado ${S.stats.wasted}.</p><p class="mute" style="margin-top:8px">Versión 3</p>`;
+  $('#main').innerHTML=`<label>URL del script de Google<input id="c-url" value="${esc(c.url)}" placeholder="https://script.google.com/macros/s/.../exec" autocapitalize="off"></label><label>Token<input id="c-tok" value="${esc(c.token)}" autocapitalize="off"></label><label>Avisar cuando falten (días)<input id="c-warn" type="number" min="0" max="14" value="${c.warn}"></label><label class="chk"><input id="c-auto" type="checkbox" ${c.auto?'checked':''}>Añadir a compras lo que termino</label><p class="mute" id="syncmsg" style="margin:16px 0">${esc(sync.m)}</p><button class="pri" data-a="cfgsave">Guardar y sincronizar</button><button class="alt" data-a="notif">Activar avisos en este dispositivo</button><button class="alt" data-a="cfgcopy">Copiar código para otro dispositivo</button><label style="margin-top:16px">Pegar código de otro dispositivo<input id="c-code" autocapitalize="off" placeholder="Pega aquí el código"></label><button class="alt" data-a="cfgapply" style="margin-top:0">Aplicar código</button><p class="mute" style="margin-top:22px">Has usado ${S.stats.used} producto${S.stats.used===1?'':'s'} y tirado ${S.stats.wasted}.</p><p class="mute" style="margin-top:8px">Versión 4</p>`;
 }
 
 /* ---------- hojas modales ---------- */
@@ -347,6 +349,15 @@ document.addEventListener('click',async e=>{
     case 'shopdel':S.shop=S.shop.filter(x=>x.id!==id);op({a:'del',s:'shop',id});viewShop();break;
     case 'shopclear':S.shop.filter(x=>x.checked).forEach(x=>op({a:'del',s:'shop',id:x.id}));S.shop=S.shop.filter(x=>!x.checked);viewShop();break;
     case 'cfgsave':S.cfg.url=$('#c-url').value.trim();S.cfg.token=$('#c-tok').value.trim();S.cfg.warn=Math.max(0,Math.min(14,+$('#c-warn').value||3));S.cfg.auto=$('#c-auto').checked;save();toast('Guardado');pull();break;
+    case 'cfgcopy':{
+      const c=enc({u:S.cfg.url,t:S.cfg.token});
+      try{await navigator.clipboard.writeText(c);toast('Código copiado')}
+      catch(err){openSheet(`<h2>Código de configuración</h2><p class="mute" style="margin-bottom:12px">Cópialo y pégalo en Ajustes del otro dispositivo. Es privado: da acceso a tu hoja.</p><input readonly value="${c}" onfocus="this.select()">`)}
+      break}
+    case 'cfgapply':
+      try{const o=dec($('#c-code').value);if(!o.u)throw 0;S.cfg.url=o.u;S.cfg.token=o.t||'';save();toast('Configuración aplicada');pull();render()}
+      catch(err){toast('Código no válido')}
+      break;
     case 'notif':
       if(!('Notification' in window)){toast('Este navegador no admite avisos');break}
       toast((await Notification.requestPermission())==='granted'?'Avisos activados':'Permiso denegado');break;
@@ -368,8 +379,13 @@ window.addEventListener('online',pull);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)pull()});
 
 /* ---------- inicio ---------- */
+if(location.hash.startsWith('#setup=')){try{const o=dec(location.hash.slice(7));if(o.u){S.cfg.url=o.u;S.cfg.token=o.t||'';save()}}catch(e){}history.replaceState(null,'',location.pathname+location.search)}
 render();setSync(S.cfg.url?'off':'off',S.cfg.url?'Sincronizando…':'Falta la URL del script en Ajustes.');
-if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+if('serviceWorker' in navigator){
+  const had=!!navigator.serviceWorker.controller;let rl=false;
+  navigator.serviceWorker.addEventListener('controllerchange',()=>{if(had&&!rl){rl=true;location.reload()}});
+  navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(r=>r.update()).catch(()=>{});
+}
 pull();notifyDue();
 </script>
 </body>
