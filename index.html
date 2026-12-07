@@ -65,6 +65,7 @@ nav button.on{color:var(--leaf);box-shadow:inset 0 3px 0 var(--leaf)}
 .sheet{position:fixed;inset:0;background:rgba(10,20,14,.55);display:flex;align-items:flex-end;z-index:20}
 .pane{background:var(--card);width:100%;max-width:640px;margin:auto;border-radius:26px 26px 0 0;padding:22px 20px calc(22px + env(safe-area-inset-bottom));max-height:90vh;overflow:auto}
 .pic{width:72px;height:72px;object-fit:cover;border-radius:12px;margin-bottom:12px}
+.cam{position:relative;margin-bottom:10px}.cam #reader{margin:0}.band{position:absolute;left:4%;right:4%;top:25%;bottom:25%;border:2.5px solid var(--leaf);border-radius:12px;pointer-events:none}
 #reader{width:100%;min-height:180px;border-radius:14px;overflow:hidden;background:var(--bg);margin-bottom:12px}
 .menu{display:grid;gap:10px}
 .menu button{display:flex;gap:14px;align-items:center;text-align:left;padding:16px;border-radius:16px;background:var(--bg);font-weight:600;font-size:17px}
@@ -99,7 +100,7 @@ nav button.on{color:var(--leaf);box-shadow:inset 0 3px 0 var(--leaf)}
 </nav>
 <div id="sheet" class="sheet" hidden><div class="pane" id="pane"></div></div>
 <div id="toast" role="status"></div>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"></script>
 <script>
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -191,7 +192,7 @@ function viewShop(){
 }
 function viewCfg(){
   const c=S.cfg;
-  $('#main').innerHTML=`<label>URL del script de Google<input id="c-url" value="${esc(c.url)}" placeholder="https://script.google.com/macros/s/.../exec" autocapitalize="off"></label><label>Token<input id="c-tok" value="${esc(c.token)}" autocapitalize="off"></label><label>Avisar cuando falten (días)<input id="c-warn" type="number" min="0" max="14" value="${c.warn}"></label><label class="chk"><input id="c-auto" type="checkbox" ${c.auto?'checked':''}>Añadir a compras lo que termino</label><p class="mute" id="syncmsg" style="margin:16px 0">${esc(sync.m)}</p><button class="pri" data-a="cfgsave">Guardar y sincronizar</button><button class="alt" data-a="notif">Activar avisos en este dispositivo</button><p class="mute" style="margin-top:22px">Has usado ${S.stats.used} producto${S.stats.used===1?'':'s'} y tirado ${S.stats.wasted}.</p>`;
+  $('#main').innerHTML=`<label>URL del script de Google<input id="c-url" value="${esc(c.url)}" placeholder="https://script.google.com/macros/s/.../exec" autocapitalize="off"></label><label>Token<input id="c-tok" value="${esc(c.token)}" autocapitalize="off"></label><label>Avisar cuando falten (días)<input id="c-warn" type="number" min="0" max="14" value="${c.warn}"></label><label class="chk"><input id="c-auto" type="checkbox" ${c.auto?'checked':''}>Añadir a compras lo que termino</label><p class="mute" id="syncmsg" style="margin:16px 0">${esc(sync.m)}</p><button class="pri" data-a="cfgsave">Guardar y sincronizar</button><button class="alt" data-a="notif">Activar avisos en este dispositivo</button><p class="mute" style="margin-top:22px">Has usado ${S.stats.used} producto${S.stats.used===1?'':'s'} y tirado ${S.stats.wasted}.</p><p class="mute" style="margin-top:8px">Versión 3</p>`;
 }
 
 /* ---------- hojas modales ---------- */
@@ -227,52 +228,74 @@ function addShop(name){
 }
 
 /* ---------- escáner ---------- */
-let stream=null,scanning=false;
+let stream=null,scanning=false,det=null,zxr=null;
 const FMT=['ean_13','ean_8','upc_a','upc_e','code_128'];
-async function startScan(){
-  openSheet(`<h2>Escanear código</h2><div id="reader"></div><p class="mute" style="margin-bottom:12px">Acerca el teléfono a unos 10 a 15 cm, con buena luz y sin reflejos. Si no enfoca, aléjalo un poco y vuelve a acercar.</p><div class="two s"><input id="bc" inputmode="numeric" placeholder="O escribe el código"><button class="pri" data-a="lookup">Buscar</button></div>`);
-  try{
-    if('BarcodeDetector' in window){
-      const sup=await BarcodeDetector.getSupportedFormats();
-      if(sup.includes('ean_13')){await nativeScan();return}
-    }
-  }catch(e){await stopScan()}
-  libScan();
+function zxInit(){
+  if(zxr||!window.ZXing)return;
+  const Z=ZXing,m=new Map();
+  m.set(Z.DecodeHintType.POSSIBLE_FORMATS,[Z.BarcodeFormat.EAN_13,Z.BarcodeFormat.EAN_8,Z.BarcodeFormat.UPC_A,Z.BarcodeFormat.UPC_E,Z.BarcodeFormat.CODE_128]);
+  m.set(Z.DecodeHintType.TRY_HARDER,true);
+  zxr=new Z.MultiFormatReader();zxr.setHints(m);
 }
-async function nativeScan(){
-  const det=new BarcodeDetector({formats:FMT});
-  stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1080}}});
+function zxDecode(cv){
+  try{return zxr.decode(new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(new ZXing.HTMLCanvasElementLuminanceSource(cv)))).getText()}catch(e){return null}
+}
+async function detInit(){
+  if(det||!('BarcodeDetector' in window))return;
+  try{const s=await BarcodeDetector.getSupportedFormats(),f=FMT.filter(x=>s.includes(x));if(f.length)det=new BarcodeDetector({formats:f})}catch(e){}
+}
+async function readCanvas(cv){
+  if(det){try{const r=await det.detect(cv);if(r.length)return r[0].rawValue}catch(e){}}
+  return zxr?zxDecode(cv):null;
+}
+async function startScan(){
+  openSheet(`<h2>Escanear código</h2><div class="cam"><div id="reader"></div><i class="band"></i></div><p class="mute" id="dbg" style="margin-bottom:12px">Iniciando cámara…</p><p class="mute" style="margin-bottom:12px">Pon el código dentro del recuadro verde, a unos 15 cm y con buena luz.</p><div class="two s"><input id="bc" inputmode="numeric" placeholder="O escribe el código"><button class="pri" data-a="lookup">Buscar</button></div><label class="alt" style="display:block;text-align:center;cursor:pointer;font-size:16px;color:var(--ink);margin-top:10px">Tomar foto del código<input id="ph" type="file" accept="image/*" capture="environment" hidden></label>`);
+  await detInit();zxInit();
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1080}}});
+  }catch(e){
+    $('#reader').innerHTML='<p class="empty">No se pudo abrir la cámara. Revisa el permiso, o usa "Tomar foto del código".</p>';$('#dbg').textContent='';return;
+  }
   const v=document.createElement('video');
   v.setAttribute('playsinline','');v.muted=true;v.srcObject=stream;v.style.cssText='width:100%;display:block;border-radius:14px';
-  $('#reader').innerHTML='';$('#reader').appendChild(v);await v.play();
+  $('#reader').innerHTML='';$('#reader').appendChild(v);
+  try{await v.play()}catch(e){}
   try{await stream.getVideoTracks()[0].applyConstraints({advanced:[{focusMode:'continuous'}]})}catch(e){}
-  scanning=true;let fails=0;
-  (async function loop(){
-    while(scanning){
-      try{
-        const r=await det.detect(v);fails=0;
-        if(r.length){scanning=false;await stopScan();gotCode(r[0].rawValue);return}
-      }catch(e){if(++fails>8){await stopScan();libScan();return}}
-      await new Promise(r=>setTimeout(r,120));
+  const cv=document.createElement('canvas'),ctx=cv.getContext('2d',{willReadFrequently:true});
+  const mode=[det?'detector nativo':'',zxr?'ZXing':''].filter(Boolean).join(' y ')||'ninguno cargó';
+  scanning=true;let n=0;
+  while(scanning){
+    const vw=v.videoWidth,vh=v.videoHeight;
+    if(vw){
+      const sc=Math.min(1,1280/vw),w=Math.round(vw*sc),hh=Math.round(vh*sc*.5);
+      cv.width=w;cv.height=hh;ctx.drawImage(v,0,vh*.25,vw,vh*.5,0,0,w,hh);
+      const code=await readCanvas(cv);n++;
+      if(code&&scanning){await stopScan();gotCode(code);return}
+      const d=$('#dbg');if(d&&n%6===0)d.textContent=`Cámara ${vw}x${vh}, motor: ${mode}, intentos: ${n}`;
     }
-  })();
+    await new Promise(r=>setTimeout(r,100));
+  }
 }
-function libScan(){
+async function photo(f){
+  if(!f)return;
+  toast('Leyendo foto…');await detInit();zxInit();
   try{
-    const F=Html5QrcodeSupportedFormats;
-    qr=new Html5Qrcode('reader',{formatsToSupport:[F.EAN_13,F.EAN_8,F.UPC_A,F.UPC_E,F.CODE_128],verbose:false});
-    qr.start({facingMode:'environment'},{
-      fps:15,
-      qrbox:(w,h)=>({width:Math.floor(w*.92),height:Math.floor(Math.min(w,h)*.5)}),
-      videoConstraints:{facingMode:'environment',width:{ideal:1920},height:{ideal:1080}}
-    },code=>{stopScan();gotCode(code)},()=>{})
-      .catch(()=>{$('#reader').innerHTML='<p class="empty">No se pudo abrir la cámara. Revisa el permiso o escribe el código abajo.</p>'});
-  }catch(e){$('#reader').innerHTML='<p class="empty">El escáner no se cargó. Escribe el código abajo.</p>'}
+    const bmp=await createImageBitmap(f),sc=Math.min(1,2000/Math.max(bmp.width,bmp.height));
+    const cv=document.createElement('canvas');cv.width=Math.round(bmp.width*sc);cv.height=Math.round(bmp.height*sc);
+    cv.getContext('2d').drawImage(bmp,0,0,cv.width,cv.height);
+    let code=await readCanvas(cv);
+    if(!code){
+      const c2=document.createElement('canvas');c2.width=cv.width;c2.height=Math.round(cv.height*.5);
+      c2.getContext('2d').drawImage(cv,0,cv.height*.25,cv.width,c2.height,0,0,c2.width,c2.height);
+      code=await readCanvas(c2);
+    }
+    if(code){await stopScan();gotCode(code);return}
+  }catch(e){}
+  toast('No se detectó ningún código. Acércate más o escríbelo.');
 }
 async function stopScan(){
   scanning=false;
   if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}
-  if(qr){const q=qr;qr=null;try{await q.stop();q.clear()}catch(e){}}
 }
 async function gotCode(code){
   if(navigator.vibrate)navigator.vibrate(60);
@@ -334,6 +357,7 @@ document.addEventListener('input',e=>{
   if(e.target.id==='cs')catalogGrid(e.target.value);
 });
 document.addEventListener('change',e=>{
+  if(e.target.id==='ph'){photo(e.target.files[0]);e.target.value=''}
   if(e.target.id==='f-loc'&&draft.fresh)$('#f-exp').value=e.target.value==='cong'?addDays(90):addDays(S.days[draft.name]??draft.days);
 });
 document.addEventListener('keydown',e=>{
